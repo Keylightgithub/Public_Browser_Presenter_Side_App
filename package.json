@@ -1,0 +1,55 @@
+{
+  "name": "browser-presenter-side-app",
+  "version": "2026.12.18",
+  "description": "Local network text relay and streaming overlay for Browser Presenter",
+  "main": "main.js",
+  "scripts": {
+    "sync-version": "node sync_version.js",
+    "prestart": "node sync_version.js",
+    "start": "electron .",
+    "predist": "node sync_version.js",
+    "dist": "electron-builder --publish never",
+    "prerelease": "node sync_version.js",
+    "release": "electron-builder --publish always"
+  },
+  "dependencies": {
+    "bonjour-service": "^1.2.1",
+    "express": "^4.18.2",
+    "ws": "^8.16.0"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.browserpresenter.sideapp",
+    "productName": "Browser Presenter Side App",
+    "artifactName": "Browser-Presenter-Side-App-${os}.${ext}",
+    "publish": {
+      "provider": "github",
+      "owner": "Keylightgithub",
+      "repo": "Public_Browser_Presenter_Side_App"
+    },
+    "files": [
+      "main.js",
+      "server.js",
+      "version_utils.js",
+      "icon.png",
+      "icon-512.png",
+      "package.json"
+    ],
+    "mac": {
+      "icon": "icon-512.png",
+      "target": {
+        "target": "dmg",
+        "arch": [
+          "universal"
+        ]
+      }
+    },
+    "win": {
+      "icon": "icon-512.png",
+      "target": "nsis"
+    }
+  }
+}
