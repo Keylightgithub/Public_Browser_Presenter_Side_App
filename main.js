@@ -74,7 +74,7 @@ if (!gotSingleInstanceLock) {
     });
     if (outputIds.length === 0) {
       menuItems.push({
-        label: 'Open Browser Presenter Settings → Stream Text to sync outputs',
+        label: 'Open Browser Presenter Settings → Side App to sync outputs',
         enabled: false
       });
     } else {
@@ -85,17 +85,17 @@ if (!gotSingleInstanceLock) {
       const outputNumber = Number(outputId.slice('side-app-'.length));
       menuItems.push(
         {
-          label: `Copy Overlay URL for Side App ${outputNumber} on this computer`,
+          label: `Side App ${outputNumber}: Copy Overlay URL for this computer`,
           click: () => clipboard.writeText(`${localHubUrl}/overlay?outputId=${outputId}`)
         },
         {
-          label: `Copy Overlay URL for Side App ${outputNumber} on the local network (${localIp})`,
+          label: `Side App ${outputNumber}: Copy Overlay URL for the local network (${localIp})`,
           click: () => clipboard.writeText(`${networkHubUrl}/overlay?outputId=${outputId}`)
         }
       );
       if (index === 0) {
         menuItems.push({
-          label: `Open Overlay Preview for Side App ${outputNumber}`,
+          label: `Side App ${outputNumber}: Open Overlay Preview`,
           click: () => shell.openExternal(`${localHubUrl}/overlay?outputId=${outputId}`)
         });
       }

@@ -63,28 +63,120 @@ const OVERLAY_HTML = `<!doctype html>
       z-index: 2;
       width: 100%;
     }
+    .timeline-overlay {
+      position: absolute;
+      bottom: 20px;
+      left: 5%;
+      width: 90%;
+      height: 8px;
+      background-color: rgba(255, 255, 255, 0.3);
+      border-radius: 4px;
+      z-index: 2;
+      pointer-events: none;
+      overflow: hidden;
+      display: none;
+    }
+    .timeline-progress {
+      width: 0%;
+      height: 100%;
+      background-color: white;
+      border-radius: 4px;
+      transition: width 0.1s linear;
+    }
+    .timeline-overlay.yt-timeline .timeline-progress {
+      background-color: #ff0000;
+      box-shadow: 0 0 10px rgba(255, 0, 0, 0.5);
+    }
   </style>
 </head>
 <body>
   <img id="background-layer" alt="">
   <img id="media-image" alt="">
   <video id="media-video" muted playsinline loop></video>
+  <audio id="media-audio" loop></audio>
   <iframe id="media-youtube" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+  <div id="timeline-overlay" class="timeline-overlay"><div id="timeline-progress" class="timeline-progress"></div></div>
   <div id="display"></div>
   <script>
     const display = document.getElementById('display');
     const backgroundLayer = document.getElementById('background-layer');
     const mediaImage = document.getElementById('media-image');
     const mediaVideo = document.getElementById('media-video');
+    const mediaAudio = document.getElementById('media-audio');
     const mediaYoutube = document.getElementById('media-youtube');
+    const timelineOverlay = document.getElementById('timeline-overlay');
+    const timelineProgress = document.getElementById('timeline-progress');
     const outputId = new URLSearchParams(location.search).get('outputId') || 'side-app-1';
     let youtubeReady = false;
     let pendingYoutubeState = null;
     let youtubePlayback = {
       videoId: '',
       currentTime: 0,
+      duration: 0,
+      volume: 100,
       paused: true,
+      audioEnabled: false,
       systemTime: 0
+    };
+    const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+    const setTimelineProgress = (currentTime, duration) => {
+      if (duration > 0 && Number.isFinite(currentTime)) {
+        const pct = clamp((currentTime / duration) * 100, 0, 100);
+        timelineProgress.style.width = pct + '%';
+      } else {
+        timelineProgress.style.width = '0%';
+      }
+    };
+    const setTimelineVisible = (visible, isYoutube = false) => {
+      timelineOverlay.classList.toggle('yt-timeline', !!isYoutube);
+      timelineOverlay.style.display = visible ? 'block' : 'none';
+    };
+    mediaVideo.addEventListener('timeupdate', () => {
+      if (mediaVideo.style.display !== 'none' && mediaVideo.duration) {
+        setTimelineProgress(mediaVideo.currentTime, mediaVideo.duration);
+      }
+    });
+    const syncMediaElementState = (element, sourceUrl, playbackState, isVisible) => {
+      const hasSource = !!sourceUrl;
+      const isNewSource = element.dataset.source !== sourceUrl;
+      if (isNewSource) {
+        element.pause();
+        element.dataset.source = sourceUrl;
+        if (hasSource) {
+          element.src = sourceUrl;
+          element.load();
+        } else {
+          element.removeAttribute('src');
+        }
+      }
+      if (!hasSource) return;
+
+      const targetVolume = clamp(Number.isFinite(playbackState?.volume) ? playbackState.volume : 1, 0, 1);
+      element.volume = targetVolume;
+      const targetTime = Math.max(0, Number.isFinite(playbackState?.currentTime) ? playbackState.currentTime : 0);
+      const shouldPause = playbackState?.paused === true;
+
+      const applyPlayback = () => {
+        if (element.readyState >= 1 && (isNewSource || Math.abs(element.currentTime - targetTime) > 0.6)) {
+          try {
+            element.currentTime = targetTime;
+          } catch {}
+        }
+        if (shouldPause || !isVisible) {
+          if (!element.paused) element.pause();
+        } else {
+          if (element.paused && element.ended) element.currentTime = 0;
+          if (element.paused) {
+            element.play().catch((error) => console.error('Could not play overlay media:', error));
+          }
+        }
+      };
+
+      if (element.readyState < 1) {
+        element.addEventListener('loadedmetadata', applyPlayback, { once: true });
+      } else {
+        applyPlayback();
+      }
     };
     const syncYoutubeState = () => {
       const youtubeState = pendingYoutubeState;
@@ -92,6 +184,8 @@ const OVERLAY_HTML = `<!doctype html>
       const now = Date.now();
       const isNewVideo = youtubePlayback.videoId !== youtubeState.videoId;
       const wasPaused = youtubePlayback.paused;
+      const wasAudioEnabled = youtubePlayback.audioEnabled;
+      const targetVolume = clamp(Math.round(Number.isFinite(youtubeState.volume) ? youtubeState.volume : 100), 0, 100);
       const expectedTime = youtubePlayback.paused
         ? youtubePlayback.currentTime
         : youtubePlayback.currentTime + (now - youtubePlayback.systemTime) / 1000;
@@ -103,6 +197,12 @@ const OVERLAY_HTML = `<!doctype html>
       if (isNewVideo || wasPaused !== youtubeState.paused) {
         commands.push({ func: youtubeState.paused ? 'pauseVideo' : 'playVideo', args: [] });
       }
+      if (isNewVideo || wasAudioEnabled !== youtubeState.audioEnabled) {
+        commands.push({ func: youtubeState.audioEnabled ? 'unMute' : 'mute', args: [] });
+      }
+      if (isNewVideo || youtubePlayback.volume !== targetVolume) {
+        commands.push({ func: 'setVolume', args: [targetVolume] });
+      }
       commands.forEach(command => {
         mediaYoutube.contentWindow.postMessage(JSON.stringify({
           event: 'command',
@@ -113,7 +213,10 @@ const OVERLAY_HTML = `<!doctype html>
       youtubePlayback = {
         videoId: youtubeState.videoId,
         currentTime: youtubeState.currentTime,
+        duration: youtubeState.duration || 0,
+        volume: targetVolume,
         paused: youtubeState.paused,
+        audioEnabled: youtubeState.audioEnabled,
         systemTime: now
       };
     };
@@ -156,7 +259,12 @@ const OVERLAY_HTML = `<!doctype html>
       backgroundLayer.style.filter = dimmer ? 'brightness(' + (1 - dimmer / 100) + ')' : '';
 
       const mediaUrl = typeof state.mediaUrl === 'string' ? state.mediaUrl : '';
+      const audioUrl = typeof state.audioUrl === 'string' ? state.audioUrl : '';
       const mediaVisible = style.mediaVisible === true && !style.greenScreen;
+      const timelineVisible = style.timelineVisible === true && mediaVisible;
+      const audioEnabled = style.audioEnabled === true;
+      mediaVideo.muted = !audioEnabled;
+      mediaAudio.muted = !audioEnabled;
       if (state.mediaKind === 'youtube' && state.youtubeState?.videoId) {
         // This Side App embed is intentionally separate from presenter-window YouTube playback.
         setImageSource(mediaImage, '', false);
@@ -164,47 +272,60 @@ const OVERLAY_HTML = `<!doctype html>
         if (mediaVideo.hasAttribute('src')) mediaVideo.removeAttribute('src');
         mediaVideo.dataset.source = '';
         mediaVideo.style.display = 'none';
-        const youtubeState = state.youtubeState;
+        const youtubeState = { ...state.youtubeState, audioEnabled };
         pendingYoutubeState = youtubeState;
         const source = youtubeState.videoId;
         if (mediaYoutube.dataset.source !== source) {
           youtubeReady = false;
           mediaYoutube.dataset.source = source;
-          youtubePlayback = { videoId: '', currentTime: 0, paused: true, systemTime: 0 };
+          youtubePlayback = { videoId: '', currentTime: 0, duration: 0, volume: 100, paused: true, audioEnabled: false, systemTime: 0 };
           const start = Math.max(0, Math.floor(youtubeState.currentTime || 0));
           mediaYoutube.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(source)
-            + '?autoplay=1&mute=1&rel=0&controls=0&disablekb=1&fs=0&iv_load_policy=3'
+            + '?autoplay=1&mute=' + (audioEnabled ? '0' : '1') + '&rel=0&controls=0&disablekb=1&fs=0&iv_load_policy=3'
             + '&modestbranding=1&playsinline=1&enablejsapi=1&autohide=1&showinfo=0'
             + '&origin=' + encodeURIComponent(location.origin) + '&vq=hd1080&start=' + start;
         }
         mediaYoutube.style.display = mediaVisible ? 'block' : 'none';
         syncYoutubeState();
+        setTimelineVisible(timelineVisible && youtubeState.duration > 0, true);
+        if (youtubeState.duration > 0) {
+          setTimelineProgress(youtubeState.currentTime, youtubeState.duration);
+        }
       } else if (state.mediaKind === 'video' && mediaUrl) {
         mediaYoutube.removeAttribute('src');
         mediaYoutube.dataset.source = '';
         mediaYoutube.style.display = 'none';
+        pendingYoutubeState = null;
         setImageSource(mediaImage, '', false);
-        if (mediaVideo.dataset.source !== mediaUrl) {
-          mediaVideo.pause();
-          mediaVideo.dataset.source = mediaUrl;
-          mediaVideo.src = mediaUrl;
-          mediaVideo.load();
-        }
         mediaVideo.style.display = mediaVisible ? 'block' : 'none';
         mediaVideo.loop = style.mediaLoop === true;
-        if (mediaVisible && mediaVideo.paused && !mediaVideo.ended) {
-          mediaVideo.play().catch((error) => console.error('Could not play overlay video:', error));
+        syncMediaElementState(mediaVideo, mediaUrl, state.mediaState, mediaVisible);
+        setTimelineVisible(timelineVisible, false);
+        if (mediaVideo.duration) {
+          setTimelineProgress(mediaVideo.currentTime, mediaVideo.duration);
+        } else {
+          setTimelineProgress(0, 0);
         }
       } else {
         mediaYoutube.removeAttribute('src');
         mediaYoutube.dataset.source = '';
         mediaYoutube.style.display = 'none';
+        pendingYoutubeState = null;
         mediaVideo.pause();
         if (mediaVideo.hasAttribute('src')) mediaVideo.removeAttribute('src');
         mediaVideo.dataset.source = '';
         mediaVideo.style.display = 'none';
-        setImageSource(mediaImage, mediaUrl, mediaVisible);
+        setTimelineVisible(false, false);
+        setTimelineProgress(0, 0);
+        setImageSource(mediaImage, state.mediaKind === 'audio' ? '' : mediaUrl, mediaVisible);
       }
+
+      const effectiveAudioUrl = audioUrl || (state.mediaKind === 'audio' ? mediaUrl : '');
+      const effectiveAudioState = audioUrl
+        ? state.audioState
+        : (state.mediaKind === 'audio' ? state.mediaState : null);
+      mediaAudio.loop = effectiveAudioState ? effectiveAudioState.loop === true : style.mediaLoop === true;
+      syncMediaElementState(mediaAudio, effectiveAudioUrl, effectiveAudioState, !style.greenScreen);
     };
     const stateUrl = '/current?outputId=' + encodeURIComponent(outputId);
     const fetchCurrent = () => fetch(stateUrl, { cache: 'no-store' })
@@ -249,7 +370,8 @@ const DEFAULT_OUTPUT_STYLE = Object.freeze({
   shadowDarkness: 0.7,
   textOutline: false,
   outlineWidth: 0.7,
-  greenScreen: false
+  greenScreen: false,
+  audioEnabled: false
 });
 
 function isValidOutputId(outputId) {
@@ -295,8 +417,25 @@ function normalizeYoutubeState(value) {
   return {
     videoId: value.videoId,
     currentTime: boundedNumber(value.currentTime, 0, 0, 86400),
+    duration: boundedNumber(value.duration, 0, 0, 86400),
+    volume: boundedNumber(value.volume, 100, 0, 100),
     paused: value.paused !== false
   };
+}
+
+function normalizeMediaPlaybackState(value, includeLoop = false) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object') return null;
+
+  const normalized = {
+    currentTime: boundedNumber(value.currentTime, 0, 0, 86400),
+    paused: value.paused !== false,
+    volume: boundedNumber(value.volume, 1, 0, 1)
+  };
+  if (includeLoop) {
+    normalized.loop = value.loop === true;
+  }
+  return normalized;
 }
 
 function normalizeStyle(style = {}) {
@@ -307,6 +446,8 @@ function normalizeStyle(style = {}) {
     bgDimmer: boundedNumber(style.bgDimmer, 0, 0, 90),
     mediaVisible: style.mediaVisible === true,
     mediaLoop: style.mediaLoop === true,
+    timelineVisible: style.timelineVisible === true,
+    audioEnabled: style.audioEnabled === true,
     fontSize: boundedNumber(style.fontSize, DEFAULT_OUTPUT_STYLE.fontSize, 1, 100),
     fontFamily: typeof style.fontFamily === 'string' ? style.fontFamily.slice(0, 128) : '',
     textBold: style.textBold === true,
@@ -346,6 +487,9 @@ function createHubServer({
     backgroundUrl: '',
     mediaUrl: '',
     mediaKind: '',
+    audioUrl: '',
+    mediaState: null,
+    audioState: null,
     youtubeState: null,
     style: { ...DEFAULT_OUTPUT_STYLE, visible: false, backgroundVisible: false, mediaVisible: false }
   });
@@ -354,6 +498,9 @@ function createHubServer({
     backgroundUrl: '',
     mediaUrl: '',
     mediaKind: '',
+    audioUrl: '',
+    mediaState: null,
+    audioState: null,
     youtubeState: null,
     style: { ...DEFAULT_OUTPUT_STYLE, visible: false, backgroundVisible: false, mediaVisible: false }
   };
@@ -440,16 +587,16 @@ function createHubServer({
     express.raw({ type: '*/*', limit: MAX_ASSET_BYTES }),
     (req, res) => {
       const { outputId, layer } = req.params;
-      if (!isValidOutputId(outputId) || !['background', 'media'].includes(layer)) {
+      if (!isValidOutputId(outputId) || !['background', 'media', 'audio'].includes(layer)) {
         return res.status(400).json({ error: 'Invalid output or layer.' });
       }
 
       const contentType = (req.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
-      if (!contentType.startsWith('image/') && !contentType.startsWith('video/')) {
-        return res.status(415).json({ error: 'Only image and video assets are supported.' });
+      if (!contentType.startsWith('image/') && !contentType.startsWith('video/') && !contentType.startsWith('audio/')) {
+        return res.status(415).json({ error: 'Only image, video, and audio assets are supported.' });
       }
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-        return res.status(400).json({ error: 'Provide a non-empty image or video asset.' });
+        return res.status(400).json({ error: 'Provide a non-empty image, video, or audio asset.' });
       }
 
       const key = getAssetKey(outputId, layer);
@@ -466,7 +613,7 @@ function createHubServer({
 
   app.get('/assets/:outputId/:layer', (req, res) => {
     const { outputId, layer } = req.params;
-    if (!isValidOutputId(outputId) || !['background', 'media'].includes(layer)) {
+    if (!isValidOutputId(outputId) || !['background', 'media', 'audio'].includes(layer)) {
       return res.status(400).json({ error: 'Invalid output or layer.' });
     }
 
@@ -507,7 +654,8 @@ function createHubServer({
       }
       if (!isValidLayerUrl(update.backgroundUrl, outputId, 'background') ||
           !isValidLayerUrl(update.mediaUrl, outputId, 'media') ||
-          (update.mediaKind !== undefined && !['', 'image', 'video', 'youtube'].includes(update.mediaKind)) ||
+          !isValidLayerUrl(update.audioUrl, outputId, 'audio') ||
+          (update.mediaKind !== undefined && !['', 'image', 'video', 'audio', 'youtube'].includes(update.mediaKind)) ||
           (update.youtubeState !== undefined && update.youtubeState !== null &&
            normalizeYoutubeState(update.youtubeState) === null)) {
         return res.status(400).json({ error: 'Output layer URLs and media kind must be valid.' });
@@ -522,7 +670,10 @@ function createHubServer({
       const outputId = update.outputId || 'side-app-1';
       const backgroundUrl = update.backgroundUrl || '';
       const mediaUrl = update.mediaUrl || '';
+      const audioUrl = update.audioUrl || '';
       const youtubeState = normalizeYoutubeState(update.youtubeState);
+      const mediaState = normalizeMediaPlaybackState(update.mediaState, false);
+      const audioState = normalizeMediaPlaybackState(update.audioState, true);
       const state = {
         text: update.text,
         backgroundUrl,
@@ -530,8 +681,13 @@ function createHubServer({
         mediaKind: update.mediaKind === 'youtube' && youtubeState
           ? 'youtube'
           : mediaUrl
-            ? (update.mediaKind === 'video' ? 'video' : 'image')
+            ? (update.mediaKind === 'video' || update.mediaKind === 'audio'
+              ? update.mediaKind
+              : 'image')
             : '',
+        audioUrl,
+        mediaState,
+        audioState,
         youtubeState,
         style: normalizeStyle(update.style)
       };
@@ -540,6 +696,9 @@ function createHubServer({
       }
       if (!isAssetLayerUrl(mediaUrl, outputId, 'media')) {
         assets.delete(getAssetKey(outputId, 'media'));
+      }
+      if (!isAssetLayerUrl(audioUrl, outputId, 'audio')) {
+        assets.delete(getAssetKey(outputId, 'audio'));
       }
       outputStates.set(outputId, state);
       broadcastOutputState(outputId, state);

@@ -9,7 +9,7 @@ This tray app receives the Browser Presenter preview and serves a live overlay f
 1. Download the latest `.dmg` from the [Releases page](https://github.com/Keylightgithub/Public_Browser_Presenter_Side_App/releases/latest).
 2. Open the `.dmg` and move the Side App to your Applications folder.
 3. Open Browser Presenter and assign a **Windows → Looks** column to a unique **Side App** output.
-4. Open **Settings → Stream Text**, sync the selected outputs, and enable broadcasting.
+4. Open **Settings → Side App**, sync the selected outputs, and enable broadcasting.
 5. Use `http://localhost:8080` when Browser Presenter and the Side App are on the same computer.
 6. Add the selected overlay URL from the Side App tray menu as a browser source in your streaming software.
 
