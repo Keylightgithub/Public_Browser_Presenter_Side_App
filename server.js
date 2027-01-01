@@ -1,12 +1,106 @@
 const express = require('express');
 const http = require('http');
+const fs = require('node:fs');
+const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
 const { compareVersions } = require('./version_utils');
 const APP_VERSION = require('./package.json').version;
 
+const REMOTE_CONTROL_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:">
+  <meta name="theme-color" content="#202124">
+  <title>Browser Presenter Remote Control</title>
+  <link rel="stylesheet" href="/remote-control.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --primary-bg: #202124;
+      --text-color: #e8eaed;
+      --primary-color: #8ab4f8;
+      --secondary-color: #9aa0a6;
+      --border-color: #5f6368;
+      --slide-bg: #303134;
+      --subtle-hover-bg: #3c4043;
+      --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-family: var(--font-family);
+      background: var(--primary-bg);
+      color: var(--text-color);
+      font-size: 16px;
+    }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; height: 100dvh; margin: 0; overflow: hidden; }
+    body { display: flex; flex-direction: column; }
+    #connection-status { min-height: 24px; padding: 4px 10px; color: #9aa0a6; font-size: 13px; }
+    #connection-status.error { color: #f28b82; }
+    #slides-output { min-height: 0; flex: 1; overflow: hidden; }
+    #slide-view-switcher-banner {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, 0.8fr) minmax(0, 1fr);
+      align-items: center; gap: 12px; width: 100%; height: auto; min-height: 54px; padding: 5px 10px;
+      background: var(--primary-bg); border-bottom: 1px solid var(--border-color); box-shadow: none;
+    }
+    #slide-view-dropdown, #slide-search-input {
+      width: 100%; min-width: 0; max-width: 100%; height: 40px; padding: 4px 8px;
+      border: 1px solid var(--border-color); border-radius: 4px; background: var(--slide-bg);
+      color: var(--text-color); font: inherit;
+    }
+    #line-clamp-slider { width: 100%; min-width: 0; height: 24px; accent-color: #8ab4f8; }
+    #slides-output.grid-view #slides-list {
+      min-height: 0; flex: 1; display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); align-content: start;
+      overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+      padding: 10px 8px 18px;
+    }
+    #slides-output.show-all-lines:not(.show-translation) .slide-content,
+    #slides-output.show-all-lines:not(.show-original) .slide-translation { display: block; overflow: visible; }
+    @media (hover: hover) {
+      body.dark-mode .slide:hover:not(.active) { background-color: var(--subtle-hover-bg); }
+    }
+    @media (hover: none) {
+      body.dark-mode .slide:hover:not(.active) { background-color: var(--slide-bg); }
+    }
+    body.dark-mode .slide.active {
+      background-color: rgba(138, 180, 248, 0.24);
+      border: 1px solid rgba(138, 180, 248, 0.75);
+      border-left-width: 5px; border-left-color: var(--primary-color);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+    }
+    .empty-message { padding: 8px; color: #9aa0a6; }
+    @media (max-width: 430px) {
+      #slide-view-switcher-banner {
+        grid-template-columns: minmax(0, 1fr) minmax(84px, 1fr) minmax(0, 1fr);
+        gap: 6px; padding-inline: 8px;
+      }
+      #slide-view-dropdown, #slide-search-input { height: 36px; padding-inline: 6px; font-size: 14px; }
+      #slides-output.grid-view #slides-list { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body class="dark-mode">
+  <div id="connection-status" role="status">Connecting to Side App…</div>
+  <main id="slides-output" class="output-container grid-view">
+    <div id="slide-view-switcher-banner">
+      <select id="slide-view-dropdown" aria-label="Slide content view mode">
+        <option value="both">Both</option>
+        <option value="original">Text 1</option>
+        <option value="translation">Text 2</option>
+      </select>
+      <input type="range" id="line-clamp-slider" min="0" max="1" value="1" title="Line Clamp" aria-label="Slide preview line limit">
+      <input id="slide-search-input" type="search" placeholder="🔎 search" aria-label="Search slide text" autocomplete="off">
+    </div>
+    <div id="slides-list"></div>
+  </main>
+  <script type="module" src="/remote-control.js"></script>
+</body>
+</html>`;
+
 const MAX_ASSET_BYTES = 100 * 1024 * 1024;
 const MAX_TOTAL_ASSET_BYTES = 300 * 1024 * 1024;
+const MAX_REMOTE_SLIDE_BYTES = 8 * 1024 * 1024;
 
 const OVERLAY_HTML = `<!doctype html>
 <html lang="en">
@@ -461,6 +555,17 @@ function normalizeStyle(style = {}) {
   };
 }
 
+function isValidRemoteSlideList(slides) {
+  return Array.isArray(slides) &&
+    slides.length <= 1000 &&
+    Buffer.byteLength(JSON.stringify(slides), 'utf8') <= MAX_REMOTE_SLIDE_BYTES &&
+    slides.every(slide =>
+      slide &&
+      typeof slide.text === 'string' &&
+      typeof slide.translation === 'string'
+    );
+}
+
 function createHubServer({
   onOutputAssignmentsChange = () => {},
   onUpdateRequirementChange = () => {}
@@ -470,6 +575,7 @@ function createHubServer({
   const webSocketServer = new WebSocketServer({ server });
   const instanceId = randomUUID();
   const outputStates = new Map();
+  let remoteSlideState = { slides: [], activeSlideIndex: -1 };
   const assets = new Map();
   const configuredOutputIds = new Set();
   const getAssetKey = (outputId, layer) => `${outputId}/${layer}`;
@@ -484,6 +590,8 @@ function createHubServer({
   };
   const clearOutputState = (outputId) => ({
     text: '',
+    slides: [],
+    activeSlideIndex: -1,
     backgroundUrl: '',
     mediaUrl: '',
     mediaKind: '',
@@ -493,16 +601,30 @@ function createHubServer({
     youtubeState: null,
     style: { ...DEFAULT_OUTPUT_STYLE, visible: false, backgroundVisible: false, mediaVisible: false }
   });
-  const getOutputState = (outputId) => outputStates.get(outputId) || {
-    text: '',
-    backgroundUrl: '',
-    mediaUrl: '',
-    mediaKind: '',
-    audioUrl: '',
-    mediaState: null,
-    audioState: null,
-    youtubeState: null,
-    style: { ...DEFAULT_OUTPUT_STYLE, visible: false, backgroundVisible: false, mediaVisible: false }
+  const getOutputState = (outputId) => ({
+    ...(outputStates.get(outputId) || {
+      text: '',
+      backgroundUrl: '',
+      mediaUrl: '',
+      mediaKind: '',
+      audioUrl: '',
+      mediaState: null,
+      audioState: null,
+      youtubeState: null,
+      style: { ...DEFAULT_OUTPUT_STYLE, visible: false, backgroundVisible: false, mediaVisible: false }
+    }),
+    ...remoteSlideState
+  });
+  const broadcastControlAvailability = () => {
+    const connected = [...webSocketServer.clients].some(client =>
+      client.role === 'extension-control' && client.readyState === WebSocket.OPEN
+    );
+    const message = JSON.stringify({ type: 'control-availability', connected });
+    webSocketServer.clients.forEach(client => {
+      if (client.role === 'remote-control' && client.readyState === WebSocket.OPEN) {
+        client.send(message);
+      }
+    });
   };
 
   app.use((req, res, next) => {
@@ -526,7 +648,7 @@ function createHubServer({
     next();
   });
 
-  app.use(express.json({ limit: '128kb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   app.get('/ping', (req, res) => {
     const requestedVersion = typeof req.query.requiredVersion === 'string'
@@ -652,6 +774,17 @@ function createHubServer({
       if (!isValidOutputId(outputId) || typeof update?.text !== 'string') {
         return res.status(400).json({ error: 'Each output update requires a valid outputId and text string.' });
       }
+      if (update.slides !== undefined && !isValidRemoteSlideList(update.slides)) {
+        return res.status(400).json({ error: 'Slide lists must contain up to 1000 slides and fit within the size limit.' });
+      }
+      const slides = update.slides ?? remoteSlideState.slides;
+      const activeSlideIndex = update.activeSlideIndex ??
+        (update.slides !== undefined ? -1 : remoteSlideState.activeSlideIndex);
+      if (!Number.isInteger(activeSlideIndex) ||
+          activeSlideIndex < -1 ||
+          (slides.length === 0 ? activeSlideIndex !== -1 : activeSlideIndex >= slides.length)) {
+        return res.status(400).json({ error: 'Active slide index must refer to a slide in the provided list.' });
+      }
       if (!isValidLayerUrl(update.backgroundUrl, outputId, 'background') ||
           !isValidLayerUrl(update.mediaUrl, outputId, 'media') ||
           !isValidLayerUrl(update.audioUrl, outputId, 'audio') ||
@@ -668,6 +801,17 @@ function createHubServer({
 
     updates.forEach((update) => {
       const outputId = update.outputId || 'side-app-1';
+      if (update.slides !== undefined) {
+        remoteSlideState = {
+          slides: update.slides,
+          activeSlideIndex: update.activeSlideIndex ?? -1
+        };
+      } else if (update.activeSlideIndex !== undefined) {
+        remoteSlideState = {
+          ...remoteSlideState,
+          activeSlideIndex: update.activeSlideIndex
+        };
+      }
       const backgroundUrl = update.backgroundUrl || '';
       const mediaUrl = update.mediaUrl || '';
       const audioUrl = update.audioUrl || '';
@@ -676,6 +820,7 @@ function createHubServer({
       const audioState = normalizeMediaPlaybackState(update.audioState, true);
       const state = {
         text: update.text,
+        ...remoteSlideState,
         backgroundUrl,
         mediaUrl,
         mediaKind: update.mediaKind === 'youtube' && youtubeState
@@ -715,13 +860,148 @@ function createHubServer({
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate').type('html').send(OVERLAY_HTML);
   });
 
+  app.get('/remote-control', (req, res) => {
+    const outputId = req.query.outputId;
+    if (outputId && !isValidOutputId(outputId)) {
+      return res.status(400).send('Invalid outputId.');
+    }
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate').type('html').send(REMOTE_CONTROL_HTML);
+  });
+
+  app.get('/remote-control.js', (req, res) => {
+    const packagedScript = process.resourcesPath
+      ? path.join(process.resourcesPath, 'remote_control', 'remote_control.js')
+      : '';
+    const sourceScript = path.resolve(__dirname, '../..', 'remote_control', 'remote_control.js');
+    const scriptPath = [packagedScript, sourceScript].find(candidate => candidate && fs.existsSync(candidate));
+    if (!scriptPath) return res.sendStatus(404);
+    res.set('Cache-Control', 'no-store').type('application/javascript').sendFile(scriptPath);
+  });
+
+  app.get('/remote-control.css', (req, res) => {
+    const packagedStylesheet = process.resourcesPath
+      ? path.join(process.resourcesPath, 'remote_control', 'slides_container.css')
+      : '';
+    const sourceStylesheet = path.resolve(__dirname, '../..', 'sidepanel', 'slides', 'slides_container.css');
+    const stylesheetPath = [packagedStylesheet, sourceStylesheet]
+      .find(candidate => candidate && fs.existsSync(candidate));
+    if (!stylesheetPath) return res.sendStatus(404);
+    res.set('Cache-Control', 'no-store').type('text/css').sendFile(stylesheetPath);
+  });
+
+  app.get('/slide-text-search.js', (req, res) => {
+    const packagedScript = process.resourcesPath
+      ? path.join(process.resourcesPath, 'remote_control', 'slide_text_search.js')
+      : '';
+    const sourceScript = path.resolve(__dirname, '../..', 'sidepanel', 'slides', 'slide_text_search.js');
+    const scriptPath = [packagedScript, sourceScript].find(candidate => candidate && fs.existsSync(candidate));
+    if (!scriptPath) return res.sendStatus(404);
+    res.set('Cache-Control', 'no-store').type('application/javascript').sendFile(scriptPath);
+  });
+
   webSocketServer.on('connection', (client, request) => {
     const requestUrl = new URL(request.url, 'http://localhost');
+    if (requestUrl.pathname === '/control') {
+      const role = requestUrl.searchParams.get('role');
+      if (role === 'extension') {
+        if (!EXTENSION_ORIGIN_PATTERN.test(request.headers.origin || '')) {
+          client.close(1008, 'Extension origin required');
+          return;
+        }
+        client.role = 'extension-control';
+        client.on('close', broadcastControlAvailability);
+        broadcastControlAvailability();
+        return;
+      }
+      if (role !== 'remote') {
+        client.close(1008, 'Invalid control role');
+        return;
+      }
+
+      const requestedOutputId = requestUrl.searchParams.get('outputId');
+      const outputId = requestedOutputId || configuredOutputIds.values().next().value;
+      let originHost = '';
+      try {
+        originHost = new URL(request.headers.origin).host;
+      } catch {
+        client.close(1008, 'Same-origin remote page required');
+        return;
+      }
+      if (!outputId ||
+          !isValidOutputId(outputId) ||
+          !configuredOutputIds.has(outputId) ||
+          originHost !== request.headers.host) {
+        client.close(1008, 'Invalid or unconfigured output');
+        return;
+      }
+
+      client.role = 'remote-control';
+      client.outputId = outputId;
+      client.send(JSON.stringify(getOutputState(outputId)));
+      const connected = [...webSocketServer.clients].some(other =>
+        other.role === 'extension-control' && other.readyState === WebSocket.OPEN
+      );
+      client.send(JSON.stringify({ type: 'control-availability', connected }));
+      client.on('message', rawMessage => {
+        let message;
+        try {
+          message = JSON.parse(rawMessage.toString());
+        } catch {
+          client.send(JSON.stringify({ type: 'control-result', ok: false, error: 'Invalid command.' }));
+          return;
+        }
+
+        if (message?.type !== 'select-slide' || !Number.isInteger(message.index)) {
+          client.send(JSON.stringify({ type: 'control-result', ok: false, error: 'Unsupported command.' }));
+          return;
+        }
+
+        const state = getOutputState(outputId);
+        if (message.index < 0 || message.index >= state.slides.length) {
+          client.send(JSON.stringify({
+            type: 'control-result',
+            ok: false,
+            activeSlideIndex: state.activeSlideIndex,
+            error: 'That slide is no longer available.'
+          }));
+          return;
+        }
+
+        const command = JSON.stringify({
+          type: 'select-slide',
+          index: message.index,
+          outputId
+        });
+        const controllers = [...webSocketServer.clients].filter(other =>
+          other.role === 'extension-control' && other.readyState === WebSocket.OPEN
+        );
+        if (controllers.length === 0) {
+          client.send(JSON.stringify({
+            type: 'control-result',
+            ok: false,
+            activeSlideIndex: state.activeSlideIndex,
+            error: 'Open the Browser Presenter sidepanel to control slides.'
+          }));
+          return;
+        }
+
+        controllers.forEach(controller => controller.send(command));
+        client.send(JSON.stringify({ type: 'control-result', ok: true, activeSlideIndex: message.index }));
+      });
+      return;
+    }
+
+    if (requestUrl.pathname !== '/') {
+      client.close(1008, 'Unknown websocket path');
+      return;
+    }
+
     const outputId = requestUrl.searchParams.get('outputId') || 'side-app-1';
     if (!isValidOutputId(outputId)) {
       client.close(1008, 'Invalid outputId');
       return;
     }
+    client.role = 'overlay';
     client.outputId = outputId;
     client.send(JSON.stringify(getOutputState(outputId)));
   });

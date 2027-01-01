@@ -221,27 +221,47 @@ if (!gotSingleInstanceLock) {
         enabled: false
       });
     } else {
-      menuItems.push({ type: 'separator' });
+      menuItems.push(
+        { type: 'separator' },
+        {
+          label: 'Remote Control',
+          submenu: [
+            {
+              label: `Copy Remote Control URL for local network (${localIp})`,
+              click: () => clipboard.writeText(`${networkHubUrl}/remote-control`)
+            },
+            {
+              label: 'Open Remote Control on this computer',
+              click: () => shell.openExternal(`${localHubUrl}/remote-control`)
+            }
+          ]
+        },
+        { type: 'separator' }
+      );
     }
 
     outputIds.forEach((outputId, index) => {
       const outputNumber = Number(outputId.slice('side-app-'.length));
-      menuItems.push(
+      const outputMenu = [
         {
-          label: `Side App ${outputNumber}: Copy Overlay URL for this computer`,
+          label: 'Copy Overlay URL for this computer',
           click: () => clipboard.writeText(`${localHubUrl}/overlay?outputId=${outputId}`)
         },
         {
-          label: `Side App ${outputNumber}: Copy Overlay URL for the local network (${localIp})`,
+          label: `Copy Overlay URL for local network (${localIp})`,
           click: () => clipboard.writeText(`${networkHubUrl}/overlay?outputId=${outputId}`)
         }
-      );
+      ];
       if (index === 0) {
-        menuItems.push({
-          label: `Side App ${outputNumber}: Open Overlay Preview`,
-          click: () => shell.openExternal(`${localHubUrl}/overlay?outputId=${outputId}`)
-        });
+        outputMenu.push(
+          { type: 'separator' },
+          {
+            label: 'Open Overlay Preview',
+            click: () => shell.openExternal(`${localHubUrl}/overlay?outputId=${outputId}`)
+          }
+        );
       }
+      menuItems.push({ label: `Side App ${outputNumber}`, submenu: outputMenu });
     });
 
     menuItems.push({ type: 'separator' }, { label: 'Quit', click: () => app.quit() });
